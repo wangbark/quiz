@@ -142,7 +142,7 @@ button.action:hover{background:rgba(199,230,246,.98)}button.action:active{transf
 }
 
 </style>
-<script src="data.js?v=20260929R26"></script>
+<script src="data.js?v=r2-172e6eb9af713cea30de"></script>
 </head>
 <body>
 <div id="lockVersionMark">Lock R26</div>
@@ -845,6 +845,92 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&screenOpen)closeScr
 window.addEventListener('beforeunload',()=>closeScreenView());
 $('collapseManage').onclick=()=>{manageOpen=false;updateManage();};
 $('refresh').onclick=()=>{resetAdminSession();loadMachines();};
+// QUIZWEB_LOCK_LIVE_SUBJECT_CATALOG_V2
+(function(){
+  const ALL = 1073741823;
+  let catalog = null, error = '', last = 0, from = '', pending = null;
+  const originalLoad = loadMachines, originalRender = renderSubjectMask;
+  const originalMask = machineSubjectMask;
+  subjectDefinitions = function(){ return catalog === null ? [] : catalog.slice(); };
+  machineSubjectMask = function(m, defs) {
+    const raw = Number(m?.state?.subjectMask ?? m?.subjectMask);
+    return Number.isInteger(raw) && raw >= 1 && raw <= ALL ? raw : ALL;
+  };
+  async function refreshCatalog(){
+    if(pending) return pending;
+    if(catalog !== null && from === central && Date.now()-last < 14000) return;
+    pending = (async()=>{
+      try {
+        if(!central) await getCentral();
+        const origin = central;
+        const r = await timeoutFetch(origin+'/api/gamelock/quiz-data?t='+Date.now(),{cache:'no-store'},5500);
+        if(!r.ok) throw Error('HTTP '+r.status);
+        const x = (await r.text()).match(/^\s*(?:window\.)?QUIZ_DATA\s*=\s*([\s\S]+?)\s*;?\s*$/);
+        if(!x) throw Error('Invalid quiz catalog');
+        const data = JSON.parse(x[1]);
+        if(!Array.isArray(data.subjects) || data.subjects.length>30 ||
+          data.subjects.some(s=>!s || !s.id || s.enabled===false) ||
+          new Set(data.subjects.map(s=>s.id)).size!==data.subjects.length) throw Error('Invalid subject list');
+        if(origin!==central) throw Error('Central changed');
+        // Match index.html CI runtime: bit i = exact public array index, no sorting.
+        catalog = data.subjects.slice();
+        from = origin; last = Date.now(); error = '';
+      } catch(e) {
+        catalog = null; last=0; error=String(e?.message||e);
+      }
+    })();
+    try { await pending; } finally { pending=null; }
+  }
+  renderSubjectMask = function(m){
+    originalRender(m);
+    const host=$('subjectMaskList'), note=$('subjectMaskNote');
+    if(!host || !note || !m || isAndroidMachine(m)) return;
+    if(catalog===null){
+      note.textContent=error?'โหลดรายวิชาจากเซิร์ฟเวอร์กลางไม่สำเร็จ กรุณารีเฟรช':'กำลังโหลดรายวิชาจากเซิร์ฟเวอร์กลาง';
+      return;
+    }
+    if(!catalog.length){note.textContent='หลังบ้านปิดทุกวิชาอยู่';return;}
+    if(!supportsSubjectMask(m)) return;
+    const mask=machineSubjectMask(m,catalog);
+    note.textContent=mask===ALL?'ใช้ทุกวิชาที่หลังบ้านเปิด รวมวิชาใหม่':'เครื่องนี้มีตัวกรองวิชาเฉพาะเครื่อง (ตำแหน่งอาจเปลี่ยนเมื่อเปิด/ปิดวิชา)';
+    if(mask===ALL) return;
+    const button=document.createElement('button');
+    button.type='button'; button.className='qw-follow-central';
+    button.style.cssText='grid-column:1/-1;justify-self:start;padding:9px 13px;cursor:pointer';
+    button.textContent='ใช้ทุกวิชาตามหลังบ้าน';
+    button.disabled=!m.online || !m.stateReachable || subjectMaskBusy;
+    const machineId=m.machineId;
+    button.onclick=async()=>{
+      const selected=machines.find(x=>x.machineId===selectedId);
+      if(!selected || selected.machineId!==machineId || subjectMaskBusy || catalog===null) return;
+      subjectMaskBusy=true; renderSubjectMask(selected);
+      try{
+        await withAdminPin(pin=>sendQueued(selected,'quizSubjects',{minutes:ALL},pin));
+        if(selected.state)selected.state.subjectMask=ALL;
+        selected.subjectMask=ALL;
+        msg('ตั้งให้ใช้ทุกวิชาตามหลังบ้านแล้ว',true);
+        await loadMachines();
+      }catch(e){if(String(e?.message||'')!=='__ADMIN_CANCELLED__')msg(e.message||'บันทึกไม่สำเร็จ',false)}
+      finally{subjectMaskBusy=false;const cur=machines.find(x=>x.machineId===selectedId);if(cur)renderSubjectMask(cur);}
+    };
+    host.appendChild(button);
+  };
+  let loading=false;
+  loadMachines=async function(){
+    if(loading)return;
+    loading=true;
+    try {
+      await refreshCatalog();
+      await originalLoad.apply(this,arguments);
+      if(from!==central){catalog=null; await refreshCatalog();}
+    } finally {
+      loading=false;
+      const m=machines.find(x=>x.machineId===selectedId);
+      if(m && manageOpen)renderSubjectMask(m);
+    }
+  };
+})();
+
 loadMachines();
 setInterval(loadMachines,5000);
 </script>
